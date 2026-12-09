@@ -349,12 +349,14 @@ Panel {
   // walk the selection off-screen — wifi uses ListView.positionViewAtIndex
   // for this; we don't have that affordance with a multi-section Column.
   function resetScroll() {
+    var scrollArea = body.item ? body.item.scrollAreaRef : null
     if (!scrollArea) return
     var flick = scrollArea.contentItem
     if (flick && flick.contentY !== undefined) flick.contentY = 0
   }
 
   function ensureCursorVisible(item) {
+    var scrollArea = body.item ? body.item.scrollAreaRef : null
     if (!item || !scrollArea) return
     var flick = scrollArea.contentItem
     if (!flick || flick.contentY === undefined) return
@@ -666,9 +668,11 @@ Panel {
   }
 
   // the panel's height follows its content smoothly while open (an output
-  // or a stream coming and going)
-  property real panelHeight: panelColumn.implicitHeight
-  Behavior on panelHeight { enabled: root.opened; NumberAnimation { duration: 280; easing.type: Easing.Bezier; easing.bezierCurve: Anatomy.ease } }
+  // or a stream coming and going); it only animates once the content is
+  // built, so the panel doesn't grow from 0 on open
+  property bool bodyReady: false
+  property real panelHeight: body.item ? body.item.contentHeightHint : 0
+  Behavior on panelHeight { enabled: root.opened && root.bodyReady; NumberAnimation { duration: 280; easing.type: Easing.Bezier; easing.bezierCurve: Anatomy.ease } }
 
   KeyboardPanel {
     id: panel
@@ -676,327 +680,339 @@ Panel {
     owner: root
     bar: root.bar
     open: root.opened
-    focusTarget: keyCatcher
+    focusTarget: body.item
     contentWidth: panel.fittedContentWidth(Style.space(380))
     contentHeight: panel.fittedContentHeight(root.panelHeight, Style.space(560))
 
-    PanelKeyCatcher {
-      id: keyCatcher
+    // The content exists only while the panel is on screen (open or fading
+    // out); closed, it costs no memory instead of sitting built on every monitor.
+    Loader {
+      id: body
       anchors.fill: parent
-      onMoveRequested: function(dx, dy) {
-        if (!root.cursorActive) { root.cursorActive = true; return }
-        if (dy !== 0) root.moveCursor(dy)
-        else if (dx !== 0) root.adjustVolume(dx * 0.05)
-      }
-      onActivateRequested: if (root.cursorActive) root.activateCursor()
-      onCloseRequested: root.close()
-      onTabRequested: function(direction) { root.switchPanel(direction) }
-      onTextKey: function(t) {
-        // 'm' mutes whatever the cursor is on: focused section's slider
-        // for output/input, the focused stream for streams.
-        if (t === "m" || t === "M") {
-          if (!root.cursorActive) return
-          if (root.focusSection === "streams" && root.selectedIndex >= 0
-              && root.selectedIndex < root.displayAudioStreams.length) {
-            var s = root.displayAudioStreams[root.selectedIndex]
-            if (s && s.audio) s.audio.muted = !s.audio.muted
-          } else if (root.focusSection === "input") {
-            root.toggleInputMute()
-          } else {
-            root.toggleOutputMute()
-          }
-        }
-      }
+      active: panel.visible
+      onLoaded: Qt.callLater(function() { root.bodyReady = body.status === Loader.Ready })
+      onActiveChanged: if (!active) root.bodyReady = false
 
-      ScrollView {
-        id: scrollArea
+      sourceComponent: PanelKeyCatcher {
+        readonly property real contentHeightHint: panelColumn.implicitHeight
+        // resetScroll/ensureCursorVisible live on root and reach the view here
+        readonly property Item scrollAreaRef: scrollArea
         anchors.fill: parent
-        clip: true
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-        ScrollBar.vertical.policy: panelColumn.implicitHeight > height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
-        Binding {
-          target: scrollArea.contentItem
-          property: "interactive"
-          value: panelColumn.implicitHeight > scrollArea.height
+        onMoveRequested: function(dx, dy) {
+          if (!root.cursorActive) { root.cursorActive = true; return }
+          if (dy !== 0) root.moveCursor(dy)
+          else if (dx !== 0) root.adjustVolume(dx * 0.05)
+        }
+        onActivateRequested: if (root.cursorActive) root.activateCursor()
+        onCloseRequested: root.close()
+        onTabRequested: function(direction) { root.switchPanel(direction) }
+        onTextKey: function(t) {
+          // 'm' mutes whatever the cursor is on: focused section's slider
+          // for output/input, the focused stream for streams.
+          if (t === "m" || t === "M") {
+            if (!root.cursorActive) return
+            if (root.focusSection === "streams" && root.selectedIndex >= 0
+                && root.selectedIndex < root.displayAudioStreams.length) {
+              var s = root.displayAudioStreams[root.selectedIndex]
+              if (s && s.audio) s.audio.muted = !s.audio.muted
+            } else if (root.focusSection === "input") {
+              root.toggleInputMute()
+            } else {
+              root.toggleOutputMute()
+            }
+          }
         }
 
-        Column {
-          id: panelColumn
-          width: scrollArea.availableWidth
-          spacing: Style.space(14)
-
-          // ---------- Hero: sound on or muted, said in words ----------
-          // The whole row is the switch (header cursor target too). Checked
-          // means something is still audible, so muting everything reads as
-          // switching sound off; a muted output turns the row red and the
-          // waves give way to the cross.
-          StateHero {
-            id: heroItem
-            readonly property real volume: outputSlider.dragging ? outputSlider.liveValue : root.outputVolume
-            readonly property bool headphones: !!root.sink && root.isHeadphones(root.sink)
-            width: parent.width
-            title: Strings.T("Som")
-            stateText: !root.hasOutput ? Strings.T("SEM SAÍDA")
-              : !root.anyAudible ? Strings.T("MUDO")
-              : root.outputMuted ? Strings.T("SAÍDA MUDA") : Strings.T("LIGADO")
-            detail: !root.hasOutput ? Strings.T("Nenhuma saída de som encontrada.")
-              : !root.anyAudible ? Strings.T("Tudo em silêncio: saída e microfone.")
-              : root.outputMuted ? Strings.T("A saída está muda; o microfone segue ligado.")
-              : root.outputVolumeName(volume, false) + Strings.T(", por ") + root.nodeLabel(root.volumeSink)
-            tooltip: root.toggleHint
-            iconPath: headphones ? Anatomy.icons.headphones : Anatomy.icons.speaker
-            layers: [
-              { d: Anatomy.icons.wave1, a: headphones || root.outputMuted || volume <= 0 ? 0 : 1 },
-              { d: Anatomy.icons.wave2, a: headphones || root.outputMuted || volume <= 0 ? 0 : volume >= 0.67 ? 1 : volume >= 0.34 ? 0.3 : 0 }
-            ]
-            markPath: Anatomy.icons.muteCross
-            markOrigin: Qt.point(18.5, 12)
-            marked: root.outputMuted && !headphones
-            checked: root.anyAudible
-            alert: root.hasOutput && root.outputMuted
-            hasCursor: root.headerHasCursor
-            onHovered: function(on) { if (on) root.setHeaderCursor() }
-            onToggled: root.toggleAllMuted()
-          }
-
-          // ---- Output devices ----
-          PanelSeparator {
-            foreground: root.bar.foreground
+        ScrollView {
+          id: scrollArea
+          anchors.fill: parent
+          clip: true
+          ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+          ScrollBar.vertical.policy: panelColumn.implicitHeight > height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+          Binding {
+            target: scrollArea.contentItem
+            property: "interactive"
+            value: panelColumn.implicitHeight > scrollArea.height
           }
 
           Column {
-            width: parent.width
-            spacing: Style.space(6)
+            id: panelColumn
+            width: scrollArea.availableWidth
+            spacing: Style.space(14)
 
-            Item {
+            // ---------- Hero: sound on or muted, said in words ----------
+            // The whole row is the switch (header cursor target too). Checked
+            // means something is still audible, so muting everything reads as
+            // switching sound off; a muted output turns the row red and the
+            // waves give way to the cross.
+            StateHero {
+              id: heroItem
+              readonly property real volume: outputSlider.dragging ? outputSlider.liveValue : root.outputVolume
+              readonly property bool headphones: !!root.sink && root.isHeadphones(root.sink)
               width: parent.width
-              implicitHeight: Math.max(outputHeader.implicitHeight, outputPercent.implicitHeight)
-
-              PanelSectionHeader {
-                id: outputHeader
-                text: Strings.T("SAÍDA")
-                foreground: root.bar.foreground
-                fontFamily: root.bar.fontFamily
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-              }
-
-              Text {
-                id: outputPercent
-                textFormat: Text.PlainText
-                text: Math.round((outputSlider.dragging ? outputSlider.liveValue : root.outputVolume) * 100) + "%"
-                color: Anatomy.strong
-                font.family: Anatomy.mono
-                font.pixelSize: Style.font.bodySmall
-                font.weight: Font.Medium
-                anchors.right: parent.right
-                anchors.rightMargin: Style.space(6)
-                anchors.verticalCenter: parent.verticalCenter
-                opacity: root.outputMuted ? 0.5 : 1.0
-              }
+              title: Strings.T("Som")
+              stateText: !root.hasOutput ? Strings.T("SEM SAÍDA")
+                : !root.anyAudible ? Strings.T("MUDO")
+                : root.outputMuted ? Strings.T("SAÍDA MUDA") : Strings.T("LIGADO")
+              detail: !root.hasOutput ? Strings.T("Nenhuma saída de som encontrada.")
+                : !root.anyAudible ? Strings.T("Tudo em silêncio: saída e microfone.")
+                : root.outputMuted ? Strings.T("A saída está muda; o microfone segue ligado.")
+                : root.outputVolumeName(volume, false) + Strings.T(", por ") + root.nodeLabel(root.volumeSink)
+              tooltip: root.toggleHint
+              iconPath: headphones ? Anatomy.icons.headphones : Anatomy.icons.speaker
+              layers: [
+                { d: Anatomy.icons.wave1, a: headphones || root.outputMuted || volume <= 0 ? 0 : 1 },
+                { d: Anatomy.icons.wave2, a: headphones || root.outputMuted || volume <= 0 ? 0 : volume >= 0.67 ? 1 : volume >= 0.34 ? 0.3 : 0 }
+              ]
+              markPath: Anatomy.icons.muteCross
+              markOrigin: Qt.point(18.5, 12)
+              marked: root.outputMuted && !headphones
+              checked: root.anyAudible
+              alert: root.hasOutput && root.outputMuted
+              hasCursor: root.headerHasCursor
+              onHovered: function(on) { if (on) root.setHeaderCursor() }
+              onToggled: root.toggleAllMuted()
             }
 
-            CursorSurface {
-              id: outputSliderRow
-              width: parent.width
-              height: outputSlider.implicitHeight + Style.spacing.controlGap
-              hasCursor: root.cursorActive && root.focusSection === "output" && root.selectedIndex === -1
-              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(outputSliderRow)
+            // ---- Output devices ----
+            PanelSeparator {
               foreground: root.bar.foreground
-              outline: true
+            }
 
-              SliderIcon {
-                id: outputSliderIcon
-                path: root.outputIconPaths(outputSlider.dragging ? outputSlider.liveValue : root.outputVolume).on
-                muted: root.outputMuted
-                tooltipText: root.outputMuted ? Strings.T("Ativar a saída") : Strings.T("Silenciar a saída")
-                onClicked: root.toggleOutputMute()
-              }
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
 
-              PanelSlider {
-                id: outputSlider
-                bar: root.bar
-                anchors.fill: parent
-                anchors.leftMargin: Style.space(6) + outputSliderIcon.width + Style.space(8)
-                anchors.rightMargin: Style.space(6)
-                minimum: 0
-                maximum: 1
-                step: 0.05
-                value: root.outputVolume
-                opacity: root.outputMuted ? 0.5 : 1.0
-                enabled: !!root.sink
+              Item {
+                width: parent.width
+                implicitHeight: Math.max(outputHeader.implicitHeight, outputPercent.implicitHeight)
 
-                onMoved: function(v) { root.setOutputVolume(v) }
-                onRightClicked: root.toggleOutputMute()
-              }
+                PanelSectionHeader {
+                  id: outputHeader
+                  text: Strings.T("SAÍDA")
+                  foreground: root.bar.foreground
+                  fontFamily: root.bar.fontFamily
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                }
 
-              HoverHandler {
-                onHoveredChanged: if (hovered) {
-                  root.cursorActive = true
-                  root.focusSection = "output"
-                  root.selectedIndex = -1
+                Text {
+                  id: outputPercent
+                  textFormat: Text.PlainText
+                  text: Math.round((outputSlider.dragging ? outputSlider.liveValue : root.outputVolume) * 100) + "%"
+                  color: Anatomy.strong
+                  font.family: Anatomy.mono
+                  font.pixelSize: Style.font.bodySmall
+                  font.weight: Font.Medium
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(6)
+                  anchors.verticalCenter: parent.verticalCenter
+                  opacity: root.outputMuted ? 0.5 : 1.0
                 }
               }
-            }
 
-            Repeater {
-              model: root.displayAudioSinks
-
-              SinkRow {
-                required property var modelData
-                required property int index
-                width: panelColumn.width
-                node: modelData
-                rowIndex: index
-              }
-            }
-          }
-
-          // ---- Input ----
-          PanelSeparator {
-            visible: root.displayAudioSources.length > 0 || !!root.source
-            foreground: root.bar.foreground
-          }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(6)
-            visible: root.displayAudioSources.length > 0 || !!root.source
-
-            Item {
-              width: parent.width
-              implicitHeight: Math.max(microphoneHeader.implicitHeight, microphonePercent.implicitHeight)
-
-              PanelSectionHeader {
-                id: microphoneHeader
-                text: Strings.T("ENTRADA")
+              CursorSurface {
+                id: outputSliderRow
+                width: parent.width
+                height: outputSlider.implicitHeight + Style.spacing.controlGap
+                hasCursor: root.cursorActive && root.focusSection === "output" && root.selectedIndex === -1
+                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(outputSliderRow)
                 foreground: root.bar.foreground
-                fontFamily: root.bar.fontFamily
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-              }
+                outline: true
 
-              Text {
-                id: microphonePercent
-                textFormat: Text.PlainText
-                text: Math.round((inputSlider.dragging ? inputSlider.liveValue : root.inputVolume) * 100) + "%"
-                color: Anatomy.strong
-                font.family: Anatomy.mono
-                font.pixelSize: Style.font.bodySmall
-                font.weight: Font.Medium
-                anchors.right: parent.right
-                anchors.rightMargin: Style.space(6)
-                anchors.verticalCenter: parent.verticalCenter
-                opacity: root.inputMuted ? 0.5 : 1.0
-              }
-            }
-
-            CursorSurface {
-              id: inputSliderRow
-              visible: !!root.source
-              width: parent.width
-              height: inputControls.implicitHeight + Style.spacing.controlGap
-              hasCursor: root.cursorActive && root.focusSection === "input" && root.selectedIndex === -1
-              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(inputSliderRow)
-              foreground: root.bar.foreground
-              outline: true
-
-              SliderIcon {
-                id: inputSliderIcon
-                path: Anatomy.icons.mic + (root.inputMuted ? Anatomy.icons.slash : "")
-                muted: root.inputMuted
-                tooltipText: root.inputMuted ? Strings.T("Ativar o microfone") : Strings.T("Silenciar o microfone")
-                onClicked: root.toggleInputMute()
-              }
-
-              Column {
-                id: inputControls
-                anchors.fill: parent
-                anchors.leftMargin: Style.space(6) + inputSliderIcon.width + Style.space(8)
-                anchors.rightMargin: Style.space(6)
-                spacing: Style.space(5)
+                SliderIcon {
+                  id: outputSliderIcon
+                  path: root.outputIconPaths(outputSlider.dragging ? outputSlider.liveValue : root.outputVolume).on
+                  muted: root.outputMuted
+                  tooltipText: root.outputMuted ? Strings.T("Ativar a saída") : Strings.T("Silenciar a saída")
+                  onClicked: root.toggleOutputMute()
+                }
 
                 PanelSlider {
-                  id: inputSlider
+                  id: outputSlider
                   bar: root.bar
-                  width: parent.width
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(6) + outputSliderIcon.width + Style.space(8)
+                  anchors.rightMargin: Style.space(6)
                   minimum: 0
                   maximum: 1
                   step: 0.05
-                  value: root.inputVolume
-                  opacity: root.inputMuted ? 0.5 : 1.0
-                  enabled: !!root.source
+                  value: root.outputVolume
+                  opacity: root.outputMuted ? 0.5 : 1.0
+                  enabled: !!root.sink
 
-                  onMoved: function(v) { root.setInputVolume(v) }
-                  onRightClicked: root.toggleInputMute()
+                  onMoved: function(v) { root.setOutputVolume(v) }
+                  onRightClicked: root.toggleOutputMute()
                 }
 
-                // Live microphone level: faint rail, hi fill (anatomy .track).
-                Rectangle {
-                  width: parent.width
-                  height: Math.max(Style.space(3), 2)
-                  radius: height / 2
-                  color: Anatomy.faint
-                  opacity: root.inputMuted ? 0.35 : 1.0
-
-                  Rectangle {
-                    height: parent.height
-                    radius: height / 2
-                    width: parent.width * Math.max(0, Math.min(1, inputPeakMonitor.peak))
-                    color: Anatomy.mid
-                    Behavior on width { NumberAnimation { duration: 70 } }
+                HoverHandler {
+                  onHoveredChanged: if (hovered) {
+                    root.cursorActive = true
+                    root.focusSection = "output"
+                    root.selectedIndex = -1
                   }
                 }
               }
 
-              HoverHandler {
-                onHoveredChanged: if (hovered) {
-                  root.cursorActive = true
-                  root.focusSection = "input"
-                  root.selectedIndex = -1
+              Repeater {
+                model: root.displayAudioSinks
+
+                SinkRow {
+                  required property var modelData
+                  required property int index
+                  width: panelColumn.width
+                  node: modelData
+                  rowIndex: index
                 }
               }
             }
 
-            Repeater {
-              model: root.displayAudioSources
+            // ---- Input ----
+            PanelSeparator {
+              visible: root.displayAudioSources.length > 0 || !!root.source
+              foreground: root.bar.foreground
+            }
 
-              SourceRow {
-                required property var modelData
-                required property int index
-                width: panelColumn.width
-                node: modelData
-                rowIndex: index
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+              visible: root.displayAudioSources.length > 0 || !!root.source
+
+              Item {
+                width: parent.width
+                implicitHeight: Math.max(microphoneHeader.implicitHeight, microphonePercent.implicitHeight)
+
+                PanelSectionHeader {
+                  id: microphoneHeader
+                  text: Strings.T("ENTRADA")
+                  foreground: root.bar.foreground
+                  fontFamily: root.bar.fontFamily
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                  id: microphonePercent
+                  textFormat: Text.PlainText
+                  text: Math.round((inputSlider.dragging ? inputSlider.liveValue : root.inputVolume) * 100) + "%"
+                  color: Anatomy.strong
+                  font.family: Anatomy.mono
+                  font.pixelSize: Style.font.bodySmall
+                  font.weight: Font.Medium
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(6)
+                  anchors.verticalCenter: parent.verticalCenter
+                  opacity: root.inputMuted ? 0.5 : 1.0
+                }
+              }
+
+              CursorSurface {
+                id: inputSliderRow
+                visible: !!root.source
+                width: parent.width
+                height: inputControls.implicitHeight + Style.spacing.controlGap
+                hasCursor: root.cursorActive && root.focusSection === "input" && root.selectedIndex === -1
+                onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(inputSliderRow)
+                foreground: root.bar.foreground
+                outline: true
+
+                SliderIcon {
+                  id: inputSliderIcon
+                  path: Anatomy.icons.mic + (root.inputMuted ? Anatomy.icons.slash : "")
+                  muted: root.inputMuted
+                  tooltipText: root.inputMuted ? Strings.T("Ativar o microfone") : Strings.T("Silenciar o microfone")
+                  onClicked: root.toggleInputMute()
+                }
+
+                Column {
+                  id: inputControls
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(6) + inputSliderIcon.width + Style.space(8)
+                  anchors.rightMargin: Style.space(6)
+                  spacing: Style.space(5)
+
+                  PanelSlider {
+                    id: inputSlider
+                    bar: root.bar
+                    width: parent.width
+                    minimum: 0
+                    maximum: 1
+                    step: 0.05
+                    value: root.inputVolume
+                    opacity: root.inputMuted ? 0.5 : 1.0
+                    enabled: !!root.source
+
+                    onMoved: function(v) { root.setInputVolume(v) }
+                    onRightClicked: root.toggleInputMute()
+                  }
+
+                  // Live microphone level: faint rail, hi fill (anatomy .track).
+                  Rectangle {
+                    width: parent.width
+                    height: Math.max(Style.space(3), 2)
+                    radius: height / 2
+                    color: Anatomy.faint
+                    opacity: root.inputMuted ? 0.35 : 1.0
+
+                    Rectangle {
+                      height: parent.height
+                      radius: height / 2
+                      width: parent.width * Math.max(0, Math.min(1, inputPeakMonitor.peak))
+                      color: Anatomy.mid
+                      Behavior on width { NumberAnimation { duration: 70 } }
+                    }
+                  }
+                }
+
+                HoverHandler {
+                  onHoveredChanged: if (hovered) {
+                    root.cursorActive = true
+                    root.focusSection = "input"
+                    root.selectedIndex = -1
+                  }
+                }
+              }
+
+              Repeater {
+                model: root.displayAudioSources
+
+                SourceRow {
+                  required property var modelData
+                  required property int index
+                  width: panelColumn.width
+                  node: modelData
+                  rowIndex: index
+                }
               }
             }
-          }
 
-          // ---- Per-app streams ----
-          PanelSeparator {
-            visible: root.displayAudioStreams.length > 0
-            foreground: root.bar.foreground
-          }
-
-          Column {
-            width: parent.width
-            spacing: Style.space(10)
-            visible: root.displayAudioStreams.length > 0
-
-            PanelSectionHeader {
-              text: Strings.T("APPS")
+            // ---- Per-app streams ----
+            PanelSeparator {
+              visible: root.displayAudioStreams.length > 0
               foreground: root.bar.foreground
-              fontFamily: root.bar.fontFamily
             }
 
-            Repeater {
-              model: root.displayAudioStreams
+            Column {
+              width: parent.width
+              spacing: Style.space(10)
+              visible: root.displayAudioStreams.length > 0
 
-              StreamRow {
-                required property var modelData
-                required property int index
-                width: panelColumn.width
-                node: modelData
-                rowIndex: index
+              PanelSectionHeader {
+                text: Strings.T("APPS")
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+              }
+
+              Repeater {
+                model: root.displayAudioStreams
+
+                StreamRow {
+                  required property var modelData
+                  required property int index
+                  width: panelColumn.width
+                  node: modelData
+                  rowIndex: index
+                }
               }
             }
           }
